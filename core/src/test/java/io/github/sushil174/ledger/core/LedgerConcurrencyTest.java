@@ -2,6 +2,7 @@ package io.github.sushil174.ledger.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.lang.management.ManagementFactory;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -11,6 +12,7 @@ import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -46,6 +48,7 @@ class LedgerConcurrencyTest {
             THREADS, 
             0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(THREADS),
+            daemonThreads(),
             new ThreadPoolExecutor.AbortPolicy());
 
 
@@ -83,10 +86,14 @@ class LedgerConcurrencyTest {
         ready.await();
         start.countDown();
         pool.shutdown();
-        boolean finished = pool.awaitTermination(60, TimeUnit.SECONDS);
+        boolean finished = pool.awaitTermination(20, TimeUnit.SECONDS);
 
 
-        assertThat(finished).as("all threads finished (no deadlock)").isTrue();
+        long[] deadlocked = ManagementFactory.getThreadMXBean().findDeadlockedThreads(); // null if none
+        assertThat(finished)
+                .as("all threads finished; the JVM reports %d deadlocked threads",
+                        deadlocked == null ? 0 : deadlocked.length)
+                .isTrue();
         SoftAssertions softly = new SoftAssertions();
         softly.assertThat(errors).as("exceptions thrown inside threads").isEmpty();
 
@@ -126,6 +133,18 @@ class LedgerConcurrencyTest {
         return new Transfer(TransferId.newId(), List.of(
             new Entry(debit.id(), inr(amount)),
             new Entry(credit.id(), inr(-amount))));
+    }
+
+    /**
+     * Daemon threads do not keep the JVM alive. If the threads deadlock, the test can still fail
+     * and the JVM exit instead of hanging forever.
+     */
+    private static ThreadFactory daemonThreads() {
+        return runnable -> {
+            Thread thread = new Thread(runnable);
+            thread.setDaemon(true);
+            return thread;
+        };
     }
 
     private static Money inr(long amount) {

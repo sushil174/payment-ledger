@@ -23,6 +23,16 @@ class AccountTest {
         assertThat(AccountId.newId()).isNotEqualTo(AccountId.newId());
     }
 
+    @Test
+    void accountIdsHaveOneConsistentOrder() {
+        AccountId a = AccountId.newId();
+        AccountId b = AccountId.newId();
+
+        assertThat(a.compareTo(a)).isZero();
+        assertThat(Integer.signum(a.compareTo(b))).isEqualTo(-Integer.signum(b.compareTo(a)));
+        assertThat(a.compareTo(new AccountId(a.value()))).isZero(); // consistent with equals
+    }
+
     // --- AccountType: which way to read the sign ---
 
     @Test
