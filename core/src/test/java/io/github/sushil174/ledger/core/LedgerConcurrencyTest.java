@@ -1,0 +1,134 @@
+package io.github.sushil174.ledger.core;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.time.Clock;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Queue;
+import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.assertj.core.api.SoftAssertions;
+import org.junit.jupiter.api.Test;
+
+
+
+class LedgerConcurrencyTest {
+    private static final int THREADS = 1_000;
+    private static final int TRANSFER_PER_THREAD = 100;
+    private static final int WALLETS = 20;
+    private static final int STARTING_BALANCE = 10_000;
+
+    private final InMemoryLedger ledger = new InMemoryLedger(Clock.systemUTC());
+    private final Account bank = new Account(AccountId.newId(), Currency.INR, AccountType.ASSET);
+    private final List<Account> wallets = new ArrayList<>();
+
+    @Test
+    void randomConcurrentPaymentsKeepEveryInvariant() throws Exception {
+        ledger.open(bank);
+        for(int i = 0; i < WALLETS; i++) {
+            Account wallet = new Account(AccountId.newId(), Currency.INR, AccountType.LIABILITY, inr(0));
+            ledger.open(wallet);
+            wallets.add(wallet);
+            ledger.post(payment(bank, wallet, STARTING_BALANCE));
+        }
+
+
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+            THREADS,
+            THREADS, 
+            0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(THREADS),
+            new ThreadPoolExecutor.AbortPolicy());
+
+
+        CountDownLatch ready = new CountDownLatch(THREADS);
+        CountDownLatch start = new CountDownLatch(1);
+        Queue<Throwable> errors = new ConcurrentLinkedQueue<>();
+        AtomicInteger committed = new AtomicInteger();
+
+        for(int t = 0; t < THREADS; t++) {
+            pool.execute(() -> {
+                ready.countDown();
+                try {
+                    start.await();
+                    ThreadLocalRandom random = ThreadLocalRandom.current();
+                    for(int i = 0; i < TRANSFER_PER_THREAD; i++) {
+                        Account from = wallets.get(random.nextInt(WALLETS));
+                        Account to = wallets.get(random.nextInt(WALLETS));
+
+                        if (from.equals(to)) {
+                            continue;
+                        }
+
+                        TransferResult result = ledger.post(payment(from, to, random.nextLong(1, 101)));
+                        if(result instanceof TransferResult.Committed) {
+                            committed.incrementAndGet();
+                        }
+
+                    }   
+                } catch (Throwable e) {
+                    errors.add(e);
+                }
+            });
+        }
+
+        ready.await();
+        start.countDown();
+        pool.shutdown();
+        boolean finished = pool.awaitTermination(60, TimeUnit.SECONDS);
+
+
+        assertThat(finished).as("all threads finished (no deadlock)").isTrue();
+        SoftAssertions softly = new SoftAssertions();
+        softly.assertThat(errors).as("exceptions thrown inside threads").isEmpty();
+
+        List<Account> all = new ArrayList<>(wallets);
+        all.add(bank);
+
+        long rawTotal = 0;
+        Set<Long> sequences = new HashSet<>();
+        int entryCount = 0;
+        for (Account account : all) {
+            List<PostedEntry> history = ledger.history(account.id());
+            long rawFromEntries = history.stream().mapToLong(e -> e.amount().amount()).sum();
+            Money stored = ledger.balance(account.id());
+
+            softly.assertThat(stored)
+                    .as("invariant 4: stored balance equals sum of entries, account %s", account.id())
+                    .isEqualTo(account.type().balanceFrom(inr(rawFromEntries)));
+            softly.assertThat(account.allowsBalance(account.type().balanceFrom(inr(rawFromEntries))))
+                    .as("invariant 3: account %s stays above its floor, entries sum to %s", account.id(), rawFromEntries)
+                    .isTrue();
+
+            rawTotal += rawFromEntries;
+            entryCount += history.size();
+            history.forEach(e -> sequences.add(e.sequence()));
+        }
+
+        softly.assertThat(rawTotal).as("invariant 2: the whole ledger sums to zero").isZero();
+        softly.assertThat(entryCount).as("no entry lost: 2 per committed transfer + 2 per funding")
+                .isEqualTo(2 * committed.get() + 2 * WALLETS);
+        softly.assertThat(sequences).as("every sequence number is unique").hasSize(entryCount);
+        softly.assertAll();
+
+
+    }
+
+    private static Transfer payment(Account debit, Account credit, long amount) {
+        return new Transfer(TransferId.newId(), List.of(
+            new Entry(debit.id(), inr(amount)),
+            new Entry(credit.id(), inr(-amount))));
+    }
+
+    private static Money inr(long amount) {
+        return new Money(amount, Currency.INR);
+    }
+}
