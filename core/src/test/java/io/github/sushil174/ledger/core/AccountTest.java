@@ -71,18 +71,16 @@ class AccountTest {
         AccountId id = AccountId.newId();
         assertThatThrownBy(() -> new Account(null, Currency.INR, AccountType.ASSET))
                 .isInstanceOf(NullPointerException.class);
-        assertThatThrownBy(() -> new Account(id, null, AccountType.ASSET))
-                .isInstanceOf(NullPointerException.class);
-        assertThatThrownBy(() -> new Account(id, Currency.INR, null))
-                .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new Account(id, null, AccountType.ASSET)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new Account(id, Currency.INR, null)).isInstanceOf(NullPointerException.class);
     }
 
     // --- Floor: the lowest balance the account may reach ---
 
     @Test
     void floorMustBeInTheAccountsCurrency() {
-        assertThatThrownBy(() -> new Account(
-                        AccountId.newId(), Currency.INR, AccountType.LIABILITY, new Money(0, Currency.USD)))
+        assertThatThrownBy(() ->
+                        new Account(AccountId.newId(), Currency.INR, AccountType.LIABILITY, new Money(0, Currency.USD)))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 

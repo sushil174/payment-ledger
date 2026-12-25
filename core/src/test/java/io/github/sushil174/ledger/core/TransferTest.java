@@ -26,8 +26,7 @@ class TransferTest {
 
     @Test
     void entryRefusesNulls() {
-        assertThatThrownBy(() -> new Entry(null, new Money(1, Currency.INR)))
-                .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new Entry(null, new Money(1, Currency.INR))).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> new Entry(bank, null)).isInstanceOf(NullPointerException.class);
     }
 
@@ -44,8 +43,8 @@ class TransferTest {
     @Test
     void transferMayHaveMoreThanTwoEntries() {
         // user deposits 500, platform keeps 20 as a fee
-        Transfer deposit = new Transfer(
-                TransferId.newId(), List.of(entry(bank, 500), entry(wallet, -480), entry(fees, -20)));
+        Transfer deposit =
+                new Transfer(TransferId.newId(), List.of(entry(bank, 500), entry(wallet, -480), entry(fees, -20)));
 
         assertThat(deposit.entries()).hasSize(3);
     }
@@ -96,8 +95,7 @@ class TransferTest {
     void entriesCannotBeModifiedThroughTheGetter() {
         Transfer t = new Transfer(TransferId.newId(), List.of(entry(bank, 500), entry(wallet, -500)));
 
-        assertThatThrownBy(() -> t.entries().add(entry(fees, 1)))
-                .isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> t.entries().add(entry(fees, 1))).isInstanceOf(UnsupportedOperationException.class);
     }
 
     @Test

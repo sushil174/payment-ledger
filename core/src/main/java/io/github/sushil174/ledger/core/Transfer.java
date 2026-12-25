@@ -5,13 +5,12 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
-
-public record Transfer (TransferId id, List<Entry> entries) {
+public record Transfer(TransferId id, List<Entry> entries) {
     public Transfer {
         Objects.requireNonNull(id, "id");
         entries = List.copyOf(entries);
 
-        if(entries.size() < 2) {
+        if (entries.size() < 2) {
             throw new IllegalArgumentException("A transfer need at least 2 entries, got " + entries.size());
         }
 
@@ -20,46 +19,25 @@ public record Transfer (TransferId id, List<Entry> entries) {
 
         Money sum = new Money(0, currency);
 
-        for(Entry entry: entries) {
+        for (Entry entry : entries) {
             if (entry.amount().currency() != currency) {
-                throw new IllegalArgumentException(
-                    "All entries must share one currency: "
-                    + currency + " and " + entry.amount().currency()
-                );
-            }   
+                throw new IllegalArgumentException("All entries must share one currency: " + currency + " and "
+                        + entry.amount().currency());
+            }
 
             if (!seen.add(entry.accountId())) {
-                throw new IllegalArgumentException(
-                    "Account " + entry.accountId() + " appears more than once"
-                );
+                throw new IllegalArgumentException("Account " + entry.accountId() + " appears more than once");
             }
 
             sum = sum.plus(entry.amount());
-
         }
-
-
 
         if (!sum.isZero()) {
-            throw new IllegalArgumentException(
-                "Entries must sum to zero, but sum to " + sum.amount()
-            );
+            throw new IllegalArgumentException("Entries must sum to zero, but sum to " + sum.amount());
         }
-
     }
 
     public Currency currency() {
         return entries.getFirst().amount().currency();
     }
 }
-
-
-
-
-
-
-
-
-
-
-

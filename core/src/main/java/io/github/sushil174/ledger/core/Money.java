@@ -2,7 +2,6 @@ package io.github.sushil174.ledger.core;
 
 import java.util.Objects;
 
-
 public record Money(long amount, Currency currency) {
 
     public Money {
@@ -14,12 +13,10 @@ public record Money(long amount, Currency currency) {
         return (new Money(Math.addExact(amount, other.amount), currency));
     }
 
-
     public Money minus(Money other) {
         requireSameCurrency(other);
         return (new Money(Math.subtractExact(amount, other.amount), currency));
     }
-
 
     public Money negate() {
         return (new Money(Math.negateExact(amount), currency));
@@ -34,7 +31,7 @@ public record Money(long amount, Currency currency) {
     }
 
     private void requireSameCurrency(Money other) {
-        if(other.currency != currency) {
+        if (other.currency != currency) {
             throw new IllegalArgumentException("currencies not matching");
         }
     }

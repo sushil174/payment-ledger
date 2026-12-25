@@ -69,16 +69,14 @@ class MoneyTest {
     void plusOverflowThrows() {
         Money max = new Money(Long.MAX_VALUE, Currency.INR);
 
-        assertThatThrownBy(() -> max.plus(new Money(1, Currency.INR)))
-                .isInstanceOf(ArithmeticException.class);
+        assertThatThrownBy(() -> max.plus(new Money(1, Currency.INR))).isInstanceOf(ArithmeticException.class);
     }
 
     @Test
     void minusOverflowThrows() {
         Money min = new Money(Long.MIN_VALUE, Currency.INR);
 
-        assertThatThrownBy(() -> min.minus(new Money(1, Currency.INR)))
-                .isInstanceOf(ArithmeticException.class);
+        assertThatThrownBy(() -> min.minus(new Money(1, Currency.INR))).isInstanceOf(ArithmeticException.class);
     }
 
     @Test

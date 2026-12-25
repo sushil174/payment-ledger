@@ -23,7 +23,7 @@ public final class InMemoryLedger {
         final Account account;
         final ReentrantLock lock = new ReentrantLock();
         final List<PostedEntry> entries = new ArrayList<>(); // guarded by lock
-        Money rawBalance;                                    // guarded by lock; must equal summing entries
+        Money rawBalance; // guarded by lock; must equal summing entries
 
         AccountState(Account account) {
             this.account = account;
@@ -80,19 +80,21 @@ public final class InMemoryLedger {
             involved.add(state);
         }
 
-        // 2. Lock every account of the transfer, always in ascending id order. One global order
-        //    for every thread means no thread can wait for a lock "behind" one it holds: no cycle,
-        //    no deadlock. Locking in entry order deadlocks (A->B and B->A at the same moment).
+        // 2. Lock every account of the transfer, always in ascending id order. One global order for
+        //    every thread means no circular wait, so no deadlock. Locking in entry order deadlocks
+        //    (A->B and B->A at the same moment). Release order does not matter: unlocking never blocks.
         List<AccountState> lockOrder = involved.stream()
                 .sorted(Comparator.comparing(state -> state.account.id()))
                 .toList();
+
         for (AccountState state : lockOrder) {
             state.lock.lock();
         }
+
         try {
             return checkAndWrite(transfer, involved);
         } finally {
-            for (AccountState state : lockOrder.reversed()) {
+            for (AccountState state : lockOrder) {
                 state.lock.unlock();
             }
         }
@@ -107,14 +109,17 @@ public final class InMemoryLedger {
             Entry entry = entries.get(i);
             Account account = involved.get(i).account;
             if (account.currency() != transfer.currency()) {
-                return new TransferResult.Rejected(RejectionReason.CURRENCY_MISMATCH,
-                        "Account " + account.id() + " holds " + account.currency()
-                                + ", transfer is in " + transfer.currency());
+                return new TransferResult.Rejected(
+                        RejectionReason.CURRENCY_MISMATCH,
+                        "Account " + account.id() + " holds " + account.currency() + ", transfer is in "
+                                + transfer.currency());
             }
             // Safe to check one entry at a time: a transfer names each account at most once.
-            Money newBalance = account.type().balanceFrom(involved.get(i).rawBalance.plus(entry.amount()));
+            Money newBalance =
+                    account.type().balanceFrom(involved.get(i).rawBalance.plus(entry.amount()));
             if (!account.allowsBalance(newBalance)) {
-                return new TransferResult.Rejected(RejectionReason.INSUFFICIENT_FUNDS,
+                return new TransferResult.Rejected(
+                        RejectionReason.INSUFFICIENT_FUNDS,
                         "Account " + account.id() + " balance would be " + newBalance.amount());
             }
         }

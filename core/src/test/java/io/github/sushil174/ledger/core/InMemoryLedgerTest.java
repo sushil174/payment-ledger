@@ -69,8 +69,7 @@ class InMemoryLedgerTest {
 
     @Test
     void historyOfUnknownAccountThrowsAccountNotFound() {
-        assertThatThrownBy(() -> ledger.history(AccountId.newId()))
-                .isInstanceOf(AccountNotFoundException.class);
+        assertThatThrownBy(() -> ledger.history(AccountId.newId())).isInstanceOf(AccountNotFoundException.class);
     }
 
     // =====================================================================
@@ -88,9 +87,11 @@ class InMemoryLedgerTest {
     }
 
     private static Transfer transfer(Account debit, Account credit, long amount) {
-        return new Transfer(TransferId.newId(), List.of(
-                new Entry(debit.id(), new Money(amount, Currency.INR)),
-                new Entry(credit.id(), new Money(-amount, Currency.INR))));
+        return new Transfer(
+                TransferId.newId(),
+                List.of(
+                        new Entry(debit.id(), new Money(amount, Currency.INR)),
+                        new Entry(credit.id(), new Money(-amount, Currency.INR))));
     }
 
     private Transfer deposit(Account into, long amount) {
@@ -109,7 +110,7 @@ class InMemoryLedgerTest {
         TransferResult result = ledger.post(deposit);
 
         assertThat(result).isEqualTo(new TransferResult.Committed(deposit));
-        assertThat(ledger.balance(bank.id())).isEqualTo(inr(500));   // asset: we hold 500
+        assertThat(ledger.balance(bank.id())).isEqualTo(inr(500)); // asset: we hold 500
         assertThat(ledger.balance(wallet.id())).isEqualTo(inr(500)); // liability: we owe the user 500
     }
 
@@ -174,8 +175,10 @@ class InMemoryLedgerTest {
 
         TransferResult result = ledger.post(deposit(stranger, 500));
 
-        assertThat(result).isInstanceOfSatisfying(TransferResult.Rejected.class,
-                r -> assertThat(r.reason()).isEqualTo(RejectionReason.ACCOUNT_NOT_FOUND));
+        assertThat(result)
+                .isInstanceOfSatisfying(
+                        TransferResult.Rejected.class,
+                        r -> assertThat(r.reason()).isEqualTo(RejectionReason.ACCOUNT_NOT_FOUND));
         assertThat(ledger.history(bank.id())).isEmpty();
     }
 
@@ -187,14 +190,18 @@ class InMemoryLedgerTest {
         ledger.open(usdBank);
         ledger.open(usdWallet);
         // a USD transfer that names an INR account
-        Transfer mixed = new Transfer(TransferId.newId(), List.of(
-                new Entry(usdBank.id(), new Money(500, Currency.USD)),
-                new Entry(wallet.id(), new Money(-500, Currency.USD))));
+        Transfer mixed = new Transfer(
+                TransferId.newId(),
+                List.of(
+                        new Entry(usdBank.id(), new Money(500, Currency.USD)),
+                        new Entry(wallet.id(), new Money(-500, Currency.USD))));
 
         TransferResult result = ledger.post(mixed);
 
-        assertThat(result).isInstanceOfSatisfying(TransferResult.Rejected.class,
-                r -> assertThat(r.reason()).isEqualTo(RejectionReason.CURRENCY_MISMATCH));
+        assertThat(result)
+                .isInstanceOfSatisfying(
+                        TransferResult.Rejected.class,
+                        r -> assertThat(r.reason()).isEqualTo(RejectionReason.CURRENCY_MISMATCH));
         assertThat(ledger.history(usdBank.id())).isEmpty();
     }
 
@@ -207,7 +214,9 @@ class InMemoryLedgerTest {
         ledger.post(pay(wallet, shop, 250));
         ledger.post(pay(shop, wallet, 50));
 
-        long rawWallet = ledger.history(wallet.id()).stream().mapToLong(e -> e.amount().amount()).sum();
+        long rawWallet = ledger.history(wallet.id()).stream()
+                .mapToLong(e -> e.amount().amount())
+                .sum();
         assertThat(ledger.balance(wallet.id())).isEqualTo(inr(-rawWallet)); // invariant 4 (liability: negated)
 
         long rawTotal = Stream.of(bank, wallet, shop)
