@@ -1,9 +1,11 @@
 package io.github.sushil174.ledger.core;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -18,21 +20,49 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 public final class InMemoryLedger {
 
+    private enum HoldStatus {
+        OPEN,
+        CAPTURED,
+        VOIDED
+    }
+
+    /** A hold and where it stands. Expiry is not a status: it is read from the clock (lazy expiry). */
+    private record HoldRecord(Hold hold, HoldStatus status) {
+        boolean isOpenAt(Instant now) {
+            return status == HoldStatus.OPEN && !hold.isExpiredAt(now);
+        }
+    }
+
     /** Everything the ledger keeps for one account, guarded by its own lock. */
     private static final class AccountState {
         final Account account;
         final ReentrantLock lock = new ReentrantLock();
         final List<PostedEntry> entries = new ArrayList<>(); // guarded by lock
+        final Map<HoldId, HoldRecord> holds = new HashMap<>(); // guarded by lock
         Money rawBalance; // guarded by lock; must equal summing entries
 
         AccountState(Account account) {
             this.account = account;
             this.rawBalance = new Money(0, account.currency());
         }
+
+        /** Call with the lock held. */
+        Money posted() {
+            return account.type().balanceFrom(rawBalance);
+        }
+
+        /** Call with the lock held. The sum of holds still open at {@code now}. */
+        Money pending(Instant now) {
+            return holds.values().stream()
+                    .filter(record -> record.isOpenAt(now))
+                    .map(record -> record.hold().amount())
+                    .reduce(new Money(0, account.currency()), Money::plus);
+        }
     }
 
     private final Clock clock;
     private final Map<AccountId, AccountState> states = new ConcurrentHashMap<>();
+    private final Map<HoldId, AccountId> holdIndex = new ConcurrentHashMap<>(); // which account holds it
     private final AtomicLong nextSequence = new AtomicLong(1);
 
     public InMemoryLedger(Clock clock) {
@@ -56,7 +86,64 @@ public final class InMemoryLedger {
         AccountState state = requireState(id);
         state.lock.lock();
         try {
-            return state.account.type().balanceFrom(state.rawBalance);
+            return state.posted();
+        } finally {
+            state.lock.unlock();
+        }
+    }
+
+    /** Posted, pending and available, read together under the account's lock so they agree. */
+    public AccountBalances balances(AccountId id) {
+        AccountState state = requireState(id);
+        state.lock.lock();
+        try {
+            Money posted = state.posted();
+            Money pending = state.pending(clock.instant());
+            return new AccountBalances(posted, pending, posted.minus(pending));
+        } finally {
+            state.lock.unlock();
+        }
+    }
+
+    /**
+     * Reserves {@code amount} on an account for {@code ttl}. The account's available balance drops by
+     * the amount; its posted balance does not change.
+     */
+    public HoldResult placeHold(HoldId id, AccountId accountId, Money amount, Duration ttl) {
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(accountId, "accountId");
+        Objects.requireNonNull(ttl, "ttl");
+        if (ttl.isNegative() || ttl.isZero()) {
+            throw new IllegalArgumentException("A hold must last a positive time, got " + ttl);
+        }
+        Hold hold = new Hold(id, accountId, amount, clock.instant().plus(ttl)); // validates the amount
+
+        AccountState state = states.get(accountId);
+        if (state == null) {
+            return new HoldResult.Rejected(RejectionReason.ACCOUNT_NOT_FOUND, "Account not found: " + accountId);
+        }
+        if (amount.currency() != state.account.currency()) {
+            return new HoldResult.Rejected(
+                    RejectionReason.CURRENCY_MISMATCH,
+                    "Account " + accountId + " holds " + state.account.currency() + ", hold is in "
+                            + amount.currency());
+        }
+        if (holdIndex.putIfAbsent(id, accountId) != null) {
+            throw new DuplicateHoldException(id);
+        }
+
+        state.lock.lock();
+        try {
+            Money availableAfter =
+                    state.posted().minus(state.pending(clock.instant())).minus(amount);
+            if (!state.account.allowsBalance(availableAfter)) {
+                holdIndex.remove(id); // never placed, so the id may be used again
+                return new HoldResult.Rejected(
+                        RejectionReason.INSUFFICIENT_FUNDS,
+                        "Account " + accountId + " available balance would be " + availableAfter.amount());
+            }
+            state.holds.put(id, new HoldRecord(hold, HoldStatus.OPEN));
+            return new HoldResult.Placed(hold);
         } finally {
             state.lock.unlock();
         }
@@ -80,29 +167,119 @@ public final class InMemoryLedger {
             involved.add(state);
         }
 
-        // 2. Lock every account of the transfer, always in ascending id order. One global order for
-        //    every thread means no circular wait, so no deadlock. Locking in entry order deadlocks
-        //    (A->B and B->A at the same moment). Release order does not matter: unlocking never blocks.
-        List<AccountState> lockOrder = involved.stream()
-                .sorted(Comparator.comparing(state -> state.account.id()))
-                .toList();
-
-        for (AccountState state : lockOrder) {
-            state.lock.lock();
-        }
-
+        // 2. Lock every account of the transfer (in id order: see lockAll), then check and write.
+        List<AccountState> locked = lockAll(involved);
         try {
             return checkAndWrite(transfer, involved);
         } finally {
-            for (AccountState state : lockOrder) {
-                state.lock.unlock();
+            unlockAll(locked);
+        }
+    }
+
+    /**
+     * Captures an open hold: moves its whole amount from the held account to {@code destination}.
+     * Fails if the hold was already captured or voided, or has expired.
+     */
+    public TransferResult capture(HoldId holdId, AccountId destination) {
+        Objects.requireNonNull(holdId, "holdId");
+        Objects.requireNonNull(destination, "destination");
+
+        AccountId holder = holdIndex.get(holdId);
+        if (holder == null) {
+            return new TransferResult.Rejected(RejectionReason.HOLD_NOT_FOUND, "Hold not found: " + holdId);
+        }
+        AccountState source = states.get(holder);
+        AccountState target = states.get(destination);
+        if (target == null) {
+            return new TransferResult.Rejected(RejectionReason.ACCOUNT_NOT_FOUND, "Account not found: " + destination);
+        }
+
+        List<AccountState> locked = lockAll(List.of(source, target));
+        try {
+            HoldRecord record = source.holds.get(holdId);
+            RejectionReason closed = whyNotOpen(record, clock.instant());
+            if (closed != null) {
+                return new TransferResult.Rejected(closed, closed.message() + ": " + holdId);
             }
+
+            // The hold is in balance terms; turn "the source's balance drops by amount" into raw entries.
+            Money sourceRaw =
+                    source.account.type().rawFrom(record.hold().amount().negate());
+            Transfer transfer = new Transfer(
+                    TransferId.newId(),
+                    List.of(new Entry(holder, sourceRaw), new Entry(destination, sourceRaw.negate())));
+
+            // Close the hold first so its money is no longer pending, then post through the normal checks.
+            source.holds.put(holdId, new HoldRecord(record.hold(), HoldStatus.CAPTURED));
+            TransferResult result = checkAndWrite(transfer, List.of(source, target));
+            if (result instanceof TransferResult.Rejected) {
+                source.holds.put(holdId, record); // nothing was written: reopen the hold
+            }
+            return result;
+        } finally {
+            unlockAll(locked);
+        }
+    }
+
+    /** Releases an open hold without moving any money. */
+    public HoldResult voidHold(HoldId holdId) {
+        Objects.requireNonNull(holdId, "holdId");
+        AccountId holder = holdIndex.get(holdId);
+        if (holder == null) {
+            return new HoldResult.Rejected(RejectionReason.HOLD_NOT_FOUND, "Hold not found: " + holdId);
+        }
+        AccountState state = states.get(holder);
+        state.lock.lock();
+        try {
+            HoldRecord record = state.holds.get(holdId);
+            RejectionReason closed = whyNotOpen(record, clock.instant());
+            if (closed != null) {
+                return new HoldResult.Rejected(closed, closed.message() + ": " + holdId);
+            }
+            state.holds.put(holdId, new HoldRecord(record.hold(), HoldStatus.VOIDED));
+            return new HoldResult.Voided(record.hold());
+        } finally {
+            state.lock.unlock();
+        }
+    }
+
+    /** Call with the hold's account locked. Null if the hold is open; otherwise why it is not. */
+    private static RejectionReason whyNotOpen(HoldRecord record, Instant now) {
+        if (record.status() != HoldStatus.OPEN) {
+            return RejectionReason.HOLD_NOT_OPEN;
+        }
+        if (record.hold().isExpiredAt(now)) {
+            return RejectionReason.HOLD_EXPIRED;
+        }
+        return null;
+    }
+
+    /**
+     * Locks the given accounts in ascending id order and returns them in that order. One global
+     * order for every thread means no circular wait, so no deadlock; locking in the order a
+     * transfer lists its entries deadlocks (A->B and B->A at the same moment).
+     */
+    private static List<AccountState> lockAll(List<AccountState> accounts) {
+        List<AccountState> lockOrder = accounts.stream()
+                .sorted(Comparator.comparing(state -> state.account.id()))
+                .toList();
+        for (AccountState state : lockOrder) {
+            state.lock.lock();
+        }
+        return lockOrder;
+    }
+
+    /** Release order does not matter: unlocking never blocks. */
+    private static void unlockAll(List<AccountState> locked) {
+        for (AccountState state : locked) {
+            state.lock.unlock();
         }
     }
 
     /** Runs with every account of the transfer locked. {@code involved.get(i)} is entry i's account. */
     private TransferResult checkAndWrite(Transfer transfer, List<AccountState> involved) {
         List<Entry> entries = transfer.entries();
+        Instant now = clock.instant(); // one reading for the whole transfer: holds and postedAt agree
 
         // Check every entry. Return at the first problem, before anything is written.
         for (int i = 0; i < entries.size(); i++) {
@@ -115,17 +292,19 @@ public final class InMemoryLedger {
                                 + transfer.currency());
             }
             // Safe to check one entry at a time: a transfer names each account at most once.
-            Money newBalance =
-                    account.type().balanceFrom(involved.get(i).rawBalance.plus(entry.amount()));
-            if (!account.allowsBalance(newBalance)) {
+            // The floor applies to the AVAILABLE balance, so held money cannot be spent twice.
+            AccountState state = involved.get(i);
+            Money availableAfter = account.type()
+                    .balanceFrom(state.rawBalance.plus(entry.amount()))
+                    .minus(state.pending(now));
+            if (!account.allowsBalance(availableAfter)) {
                 return new TransferResult.Rejected(
                         RejectionReason.INSUFFICIENT_FUNDS,
-                        "Account " + account.id() + " balance would be " + newBalance.amount());
+                        "Account " + account.id() + " available balance would be " + availableAfter.amount());
             }
         }
 
         // All checks passed: write every entry and move every balance.
-        Instant now = clock.instant();
         for (int i = 0; i < entries.size(); i++) {
             Entry entry = entries.get(i);
             AccountState state = involved.get(i);

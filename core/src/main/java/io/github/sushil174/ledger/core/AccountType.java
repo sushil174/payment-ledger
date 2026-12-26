@@ -16,4 +16,12 @@ public enum AccountType {
             case LIABILITY -> rawSum.negate();
         };
     }
+
+    /**
+     * The raw amount that changes this account's balance by {@code balanceChange}: the inverse of
+     * {@link #balanceFrom}. Negating twice gives the original, so it is the same operation.
+     */
+    public Money rawFrom(Money balanceChange) {
+        return balanceFrom(balanceChange);
+    }
 }
