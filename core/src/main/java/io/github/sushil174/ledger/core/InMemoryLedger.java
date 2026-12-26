@@ -245,6 +245,11 @@ public final class InMemoryLedger {
 
     /** Call with the hold's account locked. Null if the hold is open; otherwise why it is not. */
     private static RejectionReason whyNotOpen(HoldRecord record, Instant now) {
+        if (record == null) {
+            // placeHold publishes the id in holdIndex before it stores the record, so a capture or void
+            // racing a placeHold can find the id but no record yet. The hold does not exist yet.
+            return RejectionReason.HOLD_NOT_FOUND;
+        }
         if (record.status() != HoldStatus.OPEN) {
             return RejectionReason.HOLD_NOT_OPEN;
         }
