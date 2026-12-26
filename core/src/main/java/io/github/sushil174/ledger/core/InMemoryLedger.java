@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
@@ -60,7 +62,14 @@ public final class InMemoryLedger {
         }
     }
 
+    /**
+     * One call made with an idempotency key: what was asked, and its result. The result is a future
+     * so that callers who arrive while the first call is still running can wait for it.
+     */
+    private record IdempotentCall(List<Entry> request, CompletableFuture<TransferResult> result) {}
+
     private final Clock clock;
+    private final Map<IdempotencyKey, IdempotentCall> calls = new ConcurrentHashMap<>();
     private final Map<AccountId, AccountState> states = new ConcurrentHashMap<>();
     private final Map<HoldId, AccountId> holdIndex = new ConcurrentHashMap<>(); // which account holds it
     private final AtomicLong nextSequence = new AtomicLong(1);
@@ -173,6 +182,52 @@ public final class InMemoryLedger {
             return checkAndWrite(transfer, involved);
         } finally {
             unlockAll(locked);
+        }
+    }
+
+    /**
+     * Posts a transfer at most once per key. A retry with the same key and the same entries returns
+     * the first call's result, even a rejection, and runs nothing. Callers who arrive while the first
+     * call is running wait for its result. The same key with different entries is a client bug.
+     */
+    public TransferResult post(Transfer transfer, IdempotencyKey key) {
+        Objects.requireNonNull(transfer, "transfer");
+        Objects.requireNonNull(key, "key");
+
+        // Compare entries, not the whole Transfer: a client rebuilding its request gets a new TransferId.
+        IdempotentCall mine = new IdempotentCall(transfer.entries(), new CompletableFuture<>());
+
+        // Atomically claim the key with a cheap placeholder. Not computeIfAbsent(key, k -> post(...)):
+        // that would run the slow post while ConcurrentHashMap holds an internal lock on part of the map.
+        IdempotentCall existing = calls.putIfAbsent(key, mine);
+        if (existing != null) {
+            if (!existing.request().equals(transfer.entries())) {
+                throw new IdempotencyKeyReusedException(key);
+            }
+            return awaitResult(existing.result()); // done already, or wait for the first caller
+        }
+
+        // We claimed the key: run the transfer, outside the map.
+        try {
+            TransferResult result = post(transfer);
+            mine.result().complete(result); // wakes every waiter
+            return result;
+        } catch (RuntimeException e) {
+            calls.remove(key, mine); // an unexpected failure is not a result: let a retry run again
+            mine.result().completeExceptionally(e);
+            throw e;
+        }
+    }
+
+    private static TransferResult awaitResult(CompletableFuture<TransferResult> result) {
+        try {
+            return result.join();
+        } catch (CompletionException e) {
+            // join() wraps the first caller's exception; rethrow the original.
+            if (e.getCause() instanceof RuntimeException cause) {
+                throw cause;
+            }
+            throw e;
         }
     }
 
