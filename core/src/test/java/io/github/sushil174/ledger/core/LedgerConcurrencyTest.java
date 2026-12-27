@@ -16,6 +16,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.Test;
@@ -79,10 +80,24 @@ class LedgerConcurrencyTest {
             });
         }
 
+        // A checker thread verifies the whole ledger again and again WHILE the transfers run.
+        // Every snapshot must be consistent, even mid-storm.
+        AtomicBoolean stormOver = new AtomicBoolean(false);
+        AtomicInteger checks = new AtomicInteger();
+        Queue<String> midStormViolations = new ConcurrentLinkedQueue<>();
+        Thread checker = Thread.ofPlatform().daemon().start(() -> {
+            while (!stormOver.get()) {
+                midStormViolations.addAll(ledger.checkInvariants());
+                checks.incrementAndGet();
+            }
+        });
+
         ready.await();
         start.countDown();
         pool.shutdown();
         boolean finished = pool.awaitTermination(20, TimeUnit.SECONDS);
+        stormOver.set(true);
+        checker.join();
 
         long[] deadlocked = ManagementFactory.getThreadMXBean().findDeadlockedThreads(); // null if none
         assertThat(finished)
@@ -126,6 +141,11 @@ class LedgerConcurrencyTest {
                 .as("no entry lost: 2 per committed transfer + 2 per funding")
                 .isEqualTo(2 * committed.get() + 2 * WALLETS);
         softly.assertThat(sequences).as("every sequence number is unique").hasSize(entryCount);
+        softly.assertThat(checks.get()).as("the checker ran during the storm").isPositive();
+        softly.assertThat(midStormViolations).as("violations seen mid-storm").isEmpty();
+        softly.assertThat(ledger.checkInvariants())
+                .as("violations after the storm")
+                .isEmpty();
         softly.assertAll();
     }
 

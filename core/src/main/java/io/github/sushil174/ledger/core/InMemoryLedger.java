@@ -5,11 +5,14 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -381,6 +384,81 @@ public final class InMemoryLedger {
         state.lock.lock();
         try {
             return List.copyOf(state.entries.reversed());
+        } finally {
+            state.lock.unlock();
+        }
+    }
+
+    /**
+     * Checks invariants 1 to 5 over a consistent snapshot and returns every violation found (empty
+     * means healthy). Locks every account, in id order, before reading anything: reading accounts one
+     * at a time would see some accounts before a transfer and others after it, and report false
+     * alarms. While it runs, every transfer waits.
+     */
+    public List<String> checkInvariants() {
+        List<AccountState> locked = lockAll(List.copyOf(states.values()));
+        try {
+            Instant now = clock.instant();
+            List<String> violations = new ArrayList<>();
+            Map<Currency, Long> rawTotalByCurrency = new EnumMap<>(Currency.class);
+            Map<TransferId, Long> sumByTransfer = new HashMap<>();
+            Set<Long> sequences = new HashSet<>();
+
+            for (AccountState state : locked) {
+                AccountId id = state.account.id();
+                long sumOfEntries = 0;
+                long previousSequence = Long.MIN_VALUE;
+                for (PostedEntry entry : state.entries) {
+                    long amount = entry.amount().amount();
+                    sumOfEntries = Math.addExact(sumOfEntries, amount);
+                    sumByTransfer.merge(entry.transferId(), amount, Math::addExact);
+                    if (entry.sequence() <= previousSequence) {
+                        violations.add("invariant 5: account " + id + " entry " + entry.sequence()
+                                + " is out of order after " + previousSequence);
+                    }
+                    previousSequence = entry.sequence();
+                    if (!sequences.add(entry.sequence())) {
+                        violations.add("invariant 5: sequence " + entry.sequence() + " is used twice");
+                    }
+                }
+
+                if (sumOfEntries != state.rawBalance.amount()) {
+                    violations.add("invariant 4: account " + id + " stores raw balance " + state.rawBalance.amount()
+                            + " but its entries sum to " + sumOfEntries);
+                }
+                Money available = state.posted().minus(state.pending(now));
+                if (!state.account.allowsBalance(available)) {
+                    violations.add("invariant 3: account " + id + " available balance " + available.amount()
+                            + " is below its floor");
+                }
+                rawTotalByCurrency.merge(state.account.currency(), state.rawBalance.amount(), Math::addExact);
+            }
+
+            rawTotalByCurrency.forEach((currency, total) -> {
+                if (total != 0) {
+                    violations.add("invariant 2: " + currency + " balances sum to " + total + ", not 0");
+                }
+            });
+            sumByTransfer.forEach((transferId, sum) -> {
+                if (sum != 0) {
+                    violations.add("invariant 1: transfer " + transferId + " sums to " + sum + ", not 0");
+                }
+            });
+            return violations;
+        } finally {
+            unlockAll(locked);
+        }
+    }
+
+    /**
+     * For tests only: changes an account's stored balance without an entry, as a lost update would,
+     * so tests can prove {@link #checkInvariants()} notices.
+     */
+    void skewRawBalanceForTesting(AccountId id, long rawDelta) {
+        AccountState state = requireState(id);
+        state.lock.lock();
+        try {
+            state.rawBalance = state.rawBalance.plus(new Money(rawDelta, state.account.currency()));
         } finally {
             state.lock.unlock();
         }
