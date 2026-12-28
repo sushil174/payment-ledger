@@ -1,10 +1,7 @@
-// Day 5b, piece 6: escaping deadlock with tryLock + timeout, instead of lock ordering.
+// Two threads transfer in opposite directions (A->B, B->A), each locking `from` then `to`:
+// with lock() they deadlock; with tryLock + timeout + back-off they finish.
 // Run from the repo root: java demos/TryLockDeadlock.java
-//
-// Two threads move money in opposite directions (A->B and B->A), each locking `from` then `to`.
-// That is the day-4 deadlock: T1 holds A and wants B, T2 holds B and wants A.
 
-// Compact source files auto-import only module java.base; this lives in module java.management.
 import java.lang.management.*;
 
 static final class Account {
@@ -20,7 +17,6 @@ static final class Account {
 
 static final int TRANSFERS = 1_000_000;
 
-// Part 1: lock() waits forever.
 void lockTransfer(Account from, Account to) {
     from.lock.lock();
     try {
@@ -36,7 +32,6 @@ void lockTransfer(Account from, Account to) {
     }
 }
 
-// Part 2: tryLock(timeout) gives up; on failure release what we hold, back off, retry.
 // Returns how many retries this transfer needed.
 int tryLockTransfer(Account from, Account to) throws InterruptedException {
     int retries = 0;
@@ -57,7 +52,7 @@ int tryLockTransfer(Account from, Account to) throws InterruptedException {
             }
         }
         retries++;
-        // Random back-off, so the two threads don't retry in lockstep and collide forever (livelock).
+        // random, so the two threads don't retry in lockstep and collide forever (livelock)
         LockSupport.parkNanos(ThreadLocalRandom.current().nextLong(1_000, 50_000));
     }
 }

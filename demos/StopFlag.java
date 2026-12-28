@@ -1,4 +1,4 @@
-// Day 5b, piece 2: visibility. A thread that never sees another thread's write.
+// A worker loop stopped by a plain flag vs a volatile flag.
 // Run from the repo root: java demos/StopFlag.java
 
 boolean plainRunning = true; // no visibility guarantee across threads

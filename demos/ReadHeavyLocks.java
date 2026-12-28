@@ -1,7 +1,7 @@
-// Day 5b, piece 3: ReentrantLock vs ReentrantReadWriteLock vs StampedLock, read-heavy.
+// ReentrantLock vs ReentrantReadWriteLock vs StampedLock on a read-heavy workload.
 // Run from the repo root: java demos/ReadHeavyLocks.java
 //
-// A mini ledger: an array of balances that always sums to zero.
+// An array of balances that always sums to zero.
 // Readers sum the array (and check it is zero); writers move money between two slots.
 
 interface Balances {
@@ -110,7 +110,7 @@ static long total(long[] slots) {
     return sum;
 }
 
-volatile boolean running; // piece 2: workers must see the stop signal
+volatile boolean running; // workers must see the stop signal
 
 /** Runs the workload for the given time; returns operations per second. */
 long measure(Balances balances, int size, int threads, int writePercent, Duration duration)

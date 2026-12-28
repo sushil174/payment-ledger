@@ -1,4 +1,4 @@
-// Day 5b, piece 5: virtual threads vs platform threads, for waiting work and for CPU work.
+// Virtual vs platform threads, for tasks that wait and for tasks that compute.
 // Run from the repo root: java demos/VirtualThreads.java
 
 final LongAdder sink = new LongAdder(); // keeps the JIT from deleting the CPU work as unused
@@ -6,7 +6,7 @@ final LongAdder sink = new LongAdder(); // keeps the JIT from deleting the CPU w
 /** Submits `tasks` copies of `work`, waits for all of them, prints how long it took. */
 void time(String label, ExecutorService executor, int tasks, Callable<Void> work) {
     long start = System.nanoTime();
-    try (executor) { // close() waits for every submitted task (Java 19+)
+    try (executor) { // close() waits for every submitted task
         for (int i = 0; i < tasks; i++) {
             executor.submit(work);
         }
@@ -15,7 +15,6 @@ void time(String label, ExecutorService executor, int tasks, Callable<Void> work
     IO.println(String.format("  %-44s %,7d ms", label, ms));
 }
 
-// Callable, not Runnable: Callable.call() may throw checked exceptions like InterruptedException.
 Callable<Void> waitFor(Duration d) {
     return () -> {
         Thread.sleep(d); // stands in for a DB query or an HTTP call

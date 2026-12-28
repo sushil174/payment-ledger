@@ -1,4 +1,4 @@
-// Day 5b, piece 4: synchronized vs AtomicLong vs LongAdder, as more threads hammer one counter.
+// Throughput of synchronized vs AtomicLong vs LongAdder as more threads increment one counter.
 // Run from the repo root: java demos/Counters.java
 
 interface Counter {
