@@ -12,3 +12,6 @@ out/
 .DS_Store
 *.log
 .env
+
+# jqwik: locally remembered failing samples
+.jqwik-database
