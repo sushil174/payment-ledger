@@ -56,7 +56,7 @@ class LedgerStateProperties {
         record AdvanceClock(int seconds) implements Op {}
     }
 
-    @Property
+    @Property(tries = 10_000)
     void ledgerAgreesWithTheModelAfterEveryStep(@ForAll("programs") List<Op> program) {
         RealLedger real = new RealLedger();
         Model model = new Model();
