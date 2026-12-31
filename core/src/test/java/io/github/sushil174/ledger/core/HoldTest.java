@@ -156,6 +156,25 @@ class HoldTest {
         assertThat(ledger.balances(wallet.id()).pending()).isEqualTo(inr(300));
     }
 
+    @Test
+    void captureIntoTheHoldersOwnAccountIsACallerBugAndTheHoldStaysOpen() {
+        HoldId id = place(300);
+
+        assertThatThrownBy(() -> ledger.capture(id, wallet.id()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("account that holds it");
+        assertThat(ledger.balances(wallet.id())).isEqualTo(new AccountBalances(inr(1000), inr(300), inr(700)));
+        assertThat(ledger.capture(id, shop.id())).isInstanceOf(TransferResult.Committed.class);
+    }
+
+    @Test
+    void captureIntoTheHoldersOwnAccountIsRefusedWhateverTheHoldsState() {
+        HoldId id = place(300);
+        clock.advance(TEN_MINUTES); // expired
+
+        assertThatThrownBy(() -> ledger.capture(id, wallet.id())).isInstanceOf(IllegalArgumentException.class);
+    }
+
     // --- Expiry (lazy: decided by the clock, nothing runs in the background) ---
 
     @Test

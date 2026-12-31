@@ -236,7 +236,8 @@ public final class InMemoryLedger {
 
     /**
      * Captures an open hold: moves its whole amount from the held account to {@code destination}.
-     * Fails if the hold was already captured or voided, or has expired.
+     * Fails if the hold was already captured or voided, or has expired. Capturing into the account
+     * that holds the hold is a caller bug and throws, whatever state the hold is in.
      */
     public TransferResult capture(HoldId holdId, AccountId destination) {
         Objects.requireNonNull(holdId, "holdId");
@@ -245,6 +246,10 @@ public final class InMemoryLedger {
         AccountId holder = holdIndex.get(holdId);
         if (holder == null) {
             return new TransferResult.Rejected(RejectionReason.HOLD_NOT_FOUND, "Hold not found: " + holdId);
+        }
+        if (holder.equals(destination)) {
+            throw new IllegalArgumentException(
+                    "Cannot capture hold " + holdId + " into the account that holds it: " + holder);
         }
         AccountState source = states.get(holder);
         AccountState target = states.get(destination);
